@@ -57,8 +57,10 @@ scheduler/
         cadence.rs
     sched-store/            # состояние на диске (файл JSON)
     sched-cli/              # бинарник schedd: validate / ipc / run
+    sched-wasm/             # WASM-сборка ядра для браузера (без биндингов)
   protocol/
     schedule.examples.json
+    conformance/            # общие векторы для Rust, WASM и Python
   docs/
 ```
 
@@ -71,9 +73,12 @@ scheduler/
 `count_between`, анализ периодичности, файловое состояние (переживает
 перезапуск), JSON-протокол `schedd ipc` и аналитические операции в нём.
 
+Реализован WASM-ABI (`crates/sched-wasm`, без `wasm-bindgen`), а Vue-интерфейс
+живёт отдельным репозиторием
+[`sam-strand-sched/sched-ui`](https://github.com/sam-strand-sched/sched-ui).
+
 Пока не реализованы: `rrule`, производственный календарь, runtime (история
-запусков, ретраи, lease), HTTP API, WASM и Vue-интерфейс.
-См. `docs/distribution.md`.
+запусков, ретраи, lease), HTTP API. См. `docs/distribution.md`.
 
 ## CLI и Docker
 
@@ -102,10 +107,54 @@ docker compose --profile db --profile tools up -d    # + Adminer на :8080
 cargo build --release -p sched-cli       # target/release/schedd
 ```
 
+## Тесты
+
+```bash
+cargo test --workspace          # юнит-тесты, conformance-векторы, инварианты, IPC
+cargo clippy --workspace --all-targets -- -D warnings
+
+# те же векторы через wasm-сборку (нужен node)
+cargo build --profile wasm -p sched-wasm --target wasm32-unknown-unknown
+node crates/sched-wasm/tests/conformance.mjs
+```
+
+Четыре слоя проверок:
+
+| Слой | Где | Что ловит |
+| --- | --- | --- |
+| юнит-тесты | `crates/*/src` | разбор cron/days/interval, границы, cadence |
+| conformance-векторы | `protocol/conformance/*.json` | одинаковое поведение Rust, WASM и Python на 87 сценариях |
+| инварианты на случайных правилах | `crates/sched-core/tests/invariants.rs` | монотонность `next`, `between` = итерация `next`, `count` и лимит, `prev`/`next`, `union` = минимум детей, границы `from`/`until`, сетка `interval` |
+| IPC-сценарии | `crates/sched-cli/tests/ipc.rs` | план/список/отмена, переживание перезапуска, сдвиг контрольной точки, `already_waiting`, отмена во время ожидания, `misfire` `skip`/`run_once`/`run_all` |
+
+Формат вектора: `{name, now?, request:{op,...}, expect:{ok, result? | error_codes? | error?}}`
+(подробности — в шапке `crates/sched-core/tests/conformance.rs`).
+`"core_only": true` помечает вектор про ядро без часов: его прогоняют Rust и
+WASM, а IPC-клиент всегда подставляет своё «сейчас» и такой вектор пропускает.
+Новый сценарий достаточно дописать в JSON — его подхватят все три раннера.
+
+Случайные правила детерминированы (LCG с фиксированным зерном), так что
+падение воспроизводится один в один.
+
+## Размер wasm
+
+Профиль `wasm` в `Cargo.toml` минимизирует размер (`opt-level = "z"`, LTO,
+`panic = "abort"`, `strip`). Сборка: `cargo build --profile wasm -p sched-wasm
+--target wasm32-unknown-unknown` → `target/wasm32-unknown-unknown/wasm/sched_wasm.wasm`.
+
+| Вариант | Файл | gzip |
+| --- | --- | --- |
+| `--release` | 409 616 Б | 135 072 Б |
+| профиль `wasm` | 205 914 Б | 78 661 Б |
+| профиль `wasm` + `wasm-opt -Oz` | 180 253 Б | 75 815 Б |
+
+`wasm-opt` (пакет `binaryen`) использует `sched-ui/scripts/build-wasm.sh`, если
+он есть в `PATH`: `npm i -g --prefix ~/.local binaryen`.
+
 ## CI и релизы
 
-- `.github/workflows/ci.yml` — fmt, clippy, тесты, сборка `sched-core` под
-  `wasm32`, сборка docker-образа на каждый push/PR.
+- `.github/workflows/ci.yml` — fmt, clippy, `cargo test`, wasm-сборка +
+  прогон conformance-векторов через node, сборка docker-образа на каждый push/PR.
 - `.github/workflows/release.yml` — на тег `v*`: бинарники `schedd` под
   linux (musl x64/arm64), macOS (x64/arm64), Windows; GitHub Release с
   `SHA256SUMS.txt`; образ в `ghcr.io/sam-strand-sched/schedd`.

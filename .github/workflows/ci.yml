@@ -35,11 +35,13 @@ jobs:
       - name: test
         run: cargo test --workspace --all-targets
 
-      # Ядро обязано собираться под WASM: это будущая JS-обёртка (@sched/core).
-      - name: build sched-core for wasm32
+      # Ядро обязано собираться под WASM и вести себя так же, как нативное:
+      # те же conformance-векторы прогоняются через wasm-сборку.
+      - name: build wasm and run conformance vectors
         run: |
           rustup target add wasm32-unknown-unknown
-          cargo build -p sched-core --target wasm32-unknown-unknown
+          cargo build --profile wasm -p sched-wasm --target wasm32-unknown-unknown
+          node crates/sched-wasm/tests/conformance.mjs
 
   docker:
     name: docker build

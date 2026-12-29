@@ -1,0 +1,9 @@
+target/
+.git/
+.github/
+docs/
+protocol/
+*.md
+.env
+node_modules/
+dist/

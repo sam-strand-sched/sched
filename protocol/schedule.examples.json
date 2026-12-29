@@ -1,0 +1,6 @@
+{
+  "kind": "interval",
+  "every_seconds": 21600,
+  "anchor": "2027-01-01T00:00:00",
+  "count": null
+}

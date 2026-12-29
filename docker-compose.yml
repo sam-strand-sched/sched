@@ -1,0 +1,52 @@
+name: sched
+
+services:
+  schedd:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: schedd:local
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SCHED_TIMEZONE: ${SCHED_TIMEZONE:-Europe/Moscow}
+      RUST_LOG: ${RUST_LOG:-info}
+    command: ["run", "--tick-seconds", "${SCHED_TICK_SECONDS:-5}"]
+    restart: unless-stopped
+    healthcheck:
+      # distroless: shell нет, поэтому проверяем сам бинарник
+      test: ["CMD", "/usr/local/bin/schedd", "version"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+  postgres:
+    image: postgres:17-alpine
+    profiles: ["db"]
+    environment:
+      POSTGRES_USER: ${PG_USER:-sched}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-sched}
+      POSTGRES_DB: ${PG_DB:-sched}
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  adminer:
+    image: adminer:latest
+    profiles: ["tools"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${ADMINER_PORT:-8080}:8080"
+
+volumes:
+  pgdata:

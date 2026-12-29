@@ -11,4 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 sched-core = { path = "../sched-core" }
+sched-store = { path = "../sched-store" }
+chrono = "0.4"
 serde_json = "1"

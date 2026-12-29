@@ -1,9 +1,11 @@
 use crate::time::ServerDateTime;
+use chrono::Duration;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Rule {
+    Cron(CronRule),
     Interval(IntervalRule),
     Dates(DateRule),
     Union(UnionRule),
@@ -31,6 +33,16 @@ impl RuleBounds {
     pub fn contains(&self, value: ServerDateTime) -> bool {
         self.from.is_none_or(|from| value >= from) && self.until.is_none_or(|until| value < until)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CronRule {
+    pub expr: String,
+    #[serde(default)]
+    pub from: Option<ServerDateTime>,
+    #[serde(default)]
+    pub until: Option<ServerDateTime>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,6 +88,21 @@ pub enum RuleError {
     InvalidBounds,
     #[error("union must contain at least one child")]
     EmptyUnion,
+    #[error("invalid cron expression: {0}")]
+    InvalidCronSyntax(String),
+    #[error("cron value out of range: {0}")]
+    InvalidCronRange(String),
+}
+
+impl CronRule {
+    pub fn validate(&self) -> Result<(), RuleError> {
+        crate::cron::parse(&self.expr)?;
+        RuleBounds {
+            from: self.from,
+            until: self.until,
+        }
+        .validate()
+    }
 }
 
 impl IntervalRule {
@@ -121,6 +148,7 @@ impl Rule {
     /// Валидация всего правила, включая вложенные узлы `union`.
     pub fn validate(&self) -> Result<(), RuleError> {
         match self {
+            Rule::Cron(rule) => rule.validate(),
             Rule::Interval(rule) => rule.validate(),
             Rule::Dates(rule) => rule.validate(),
             Rule::Union(rule) => {
@@ -129,6 +157,105 @@ impl Rule {
             }
         }
     }
+
+    /// Ближайшее срабатывание строго после `after`.
+    pub fn next_after(&self, after: ServerDateTime) -> Option<ServerDateTime> {
+        match self {
+            Rule::Cron(rule) => bounded(rule.from, rule.until, after, |cursor| {
+                cron_next(rule, cursor)
+            }),
+            Rule::Interval(rule) => bounded(rule.from, rule.until, after, |cursor| {
+                interval_next(rule, cursor)
+            }),
+            Rule::Dates(rule) => bounded(rule.from, rule.until, after, |cursor| {
+                dates_next(rule, cursor)
+            }),
+            Rule::Union(rule) => bounded(rule.from, rule.until, after, |cursor| {
+                rule.children
+                    .iter()
+                    .filter_map(|child| child.next_after(cursor))
+                    .min()
+            }),
+        }
+    }
+
+    /// Срабатывания в полуинтервале [from, to) не более `limit` штук.
+    /// Возвращает (срабатывания, truncated).
+    pub fn occurrences_between(
+        &self,
+        from: ServerDateTime,
+        to: ServerDateTime,
+        limit: usize,
+    ) -> (Vec<ServerDateTime>, bool) {
+        let mut out = Vec::new();
+        let mut cursor = from - Duration::seconds(1);
+        while out.len() < limit {
+            match self.next_after(cursor) {
+                Some(value) if value < to => {
+                    out.push(value);
+                    cursor = value;
+                }
+                _ => return (out, false),
+            }
+        }
+        let truncated = self.next_after(cursor).is_some_and(|t| t < to);
+        (out, truncated)
+    }
+}
+
+/// Применяет границы узла (`from` включительно, `until` не включительно).
+fn bounded(
+    from: Option<ServerDateTime>,
+    until: Option<ServerDateTime>,
+    after: ServerDateTime,
+    inner: impl FnOnce(ServerDateTime) -> Option<ServerDateTime>,
+) -> Option<ServerDateTime> {
+    let mut cursor = after;
+    if let Some(from) = from
+        && from > cursor
+    {
+        // `from` включительное, а поиск — строго после курсора
+        cursor = from - Duration::seconds(1);
+    }
+    let candidate = inner(cursor)?;
+    if let Some(until) = until
+        && candidate >= until
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn cron_next(rule: &CronRule, cursor: ServerDateTime) -> Option<ServerDateTime> {
+    crate::cron::parse(&rule.expr).ok()?.next_after(cursor)
+}
+
+fn interval_next(rule: &IntervalRule, cursor: ServerDateTime) -> Option<ServerDateTime> {
+    let every = i64::try_from(rule.every_seconds).ok()?;
+    if every <= 0 {
+        return None;
+    }
+    // anchor + k * every, k >= 0, строго после курсора
+    let k = if cursor < rule.anchor {
+        0
+    } else {
+        (cursor - rule.anchor).num_seconds() / every + 1
+    };
+    if let Some(count) = rule.count
+        && u64::try_from(k).ok()? >= count
+    {
+        return None;
+    }
+    rule.anchor
+        .checked_add_signed(Duration::seconds(k.checked_mul(every)?))
+}
+
+fn dates_next(rule: &DateRule, cursor: ServerDateTime) -> Option<ServerDateTime> {
+    rule.at
+        .iter()
+        .copied()
+        .filter(|value| *value > cursor)
+        .min()
 }
 
 impl RuleError {
@@ -139,6 +266,8 @@ impl RuleError {
                 "invalid_range"
             }
             RuleError::EmptyUnion => "invalid_syntax",
+            RuleError::InvalidCronSyntax(_) => "invalid_syntax",
+            RuleError::InvalidCronRange(_) => "invalid_range",
         }
     }
 }
@@ -175,5 +304,85 @@ mod tests {
         };
         assert!(bounds.contains(dt(1)));
         assert!(!bounds.contains(dt(2)));
+    }
+
+    #[test]
+    fn interval_next_respects_count_and_anchor() {
+        let rule = Rule::Interval(IntervalRule {
+            every_seconds: 3600,
+            anchor: dt(1),
+            count: Some(3),
+            from: None,
+            until: None,
+        });
+        // anchor, +1h, +2h — всего три штуки
+        assert_eq!(rule.next_after(dt(1)), Some(dt(1) + Duration::hours(1)));
+        assert_eq!(
+            rule.next_after(dt(1) + Duration::hours(1)),
+            Some(dt(1) + Duration::hours(2))
+        );
+        assert_eq!(rule.next_after(dt(1) + Duration::hours(2)), None);
+        // до anchor — первое срабатывание само anchor
+        assert_eq!(rule.next_after(dt(1) - Duration::hours(5)), Some(dt(1)));
+    }
+
+    #[test]
+    fn union_takes_earliest_of_children() {
+        let rule = Rule::Union(UnionRule {
+            children: vec![
+                Rule::Cron(CronRule {
+                    expr: "0 7 * * *".to_owned(),
+                    from: None,
+                    until: None,
+                }),
+                Rule::Cron(CronRule {
+                    expr: "0 10 * * *".to_owned(),
+                    from: None,
+                    until: None,
+                }),
+            ],
+            from: None,
+            until: None,
+        });
+        assert_eq!(rule.next_after(dt(1)), Some(dt(1) + Duration::hours(1))); // 10:00 того же дня
+        // после 10:00 — уже ближайшее утро 07:00
+        assert_eq!(
+            rule.next_after(dt(1) + Duration::hours(1)),
+            Some(dt(2) - Duration::hours(2))
+        );
+    }
+
+    #[test]
+    fn node_bounds_are_applied_inclusively_exclusively() {
+        let rule = Rule::Cron(CronRule {
+            expr: "0 7 * * *".to_owned(),
+            from: Some(dt(3) - Duration::hours(2)),
+            until: Some(dt(5) - Duration::hours(2)),
+        });
+        // from включительно: 3 января 07:00 попадает
+        assert_eq!(rule.next_after(dt(1)), Some(dt(3) - Duration::hours(2)));
+        // until не включительно: 5 января 07:00 уже отсекается
+        assert_eq!(rule.next_after(dt(4) - Duration::hours(2)), None);
+    }
+
+    #[test]
+    fn occurrences_between_is_half_open_and_truncatable() {
+        let rule = Rule::Cron(CronRule {
+            expr: "0 7 * * *".to_owned(),
+            from: None,
+            until: None,
+        });
+        let from = dt(1) - Duration::hours(2); // 2027-01-01 07:00
+        let to = dt(4) - Duration::hours(2); // 2027-01-04 07:00
+        let (all, truncated) = rule.occurrences_between(from, to, 100);
+        assert_eq!(all.len(), 3); // 1, 2, 3 января
+        assert!(!truncated);
+        // to не включительно
+        assert_eq!(all.first().copied(), Some(from));
+        assert!(all.iter().all(|value| *value < to));
+
+        let (limited, truncated) = rule.occurrences_between(from, to, 2);
+        assert_eq!(limited.len(), 2);
+        assert!(truncated);
     }
 }

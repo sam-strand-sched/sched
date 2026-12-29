@@ -53,19 +53,27 @@ scheduler/
         lib.rs
         time.rs
         protocol.rs
+        cron.rs
         cadence.rs
+    sched-store/            # состояние на диске (файл JSON)
+    sched-cli/              # бинарник schedd: validate / ipc / run
+  python/                   # модуль `sched` для Python (только stdlib)
   protocol/
     schedule.examples.json
+  docs/
 ```
 
 ## Текущая степень готовности
 
-Реализованы типы начального протокола, серверная временная координата,
-проверка интервалов и границ, анализ периодичности и тесты.
+Реализованы: типы протокола, серверная временная координата, `cron` (5 полей,
+списки/диапазоны/шаги/имена, `*/N`, OR для дня месяца и дня недели),
+`interval`, `dates`, `union`, `from`/`until`, валидация, `next_after`,
+`occurrences_between`, анализ периодичности, файловое состояние (переживает
+перезапуск) и питоновский модуль `sched`.
 
-Пока не реализованы: cron/RRULE, производственный календарь, `next`/`between`,
-runtime, persistent store, Python binding и Vue UI. Это следующий слой разработки,
-а не имитация готовой функциональности.
+Пока не реализованы: `rrule`, производственный календарь, `prev`, runtime
+(история запусков, ретраи, lease), HTTP API, WASM и Vue-интерфейс.
+См. `docs/distribution.md` и `docs/python.md`.
 
 ## CLI и Docker
 
@@ -80,6 +88,33 @@ docker compose --profile db --profile tools up -d    # + Adminer на :8080
 
 `docker compose` читает `.env` (см. `.env.example`); если файла нет — берёт
 значения по умолчанию.
+
+## Python
+
+```python
+import asyncio
+import sched
+
+async def main():
+    if not sched.len():
+        schedule_id = sched.plan('''{
+          "kind": "cron", "expr": "0 7 * * *",
+          "from": "2027-01-05T00:00:00"
+        }''')
+    while True:
+        print(await sched.next(schedule_id))
+
+asyncio.run(main())
+```
+
+```bash
+cargo build -p sched-cli                 # собрать schedd
+python3 python/tests/test_minimal.py     # сценарии, включая перезапуск
+PYTHONPATH=python python3 python/examples/minimal.py
+```
+
+Подробности, семантика перезапуска и `misfire` — в `docs/python.md`.
+Внешних питоновских зависимостей нет; в PyPI ничего не публикуется.
 
 ## CI и релизы
 

@@ -1,11 +1,14 @@
-//! `schedd` — консольная утилита и заглушка демона.
+//! `schedd` — консольная утилита и демон планировщика.
 //!
-//! Сейчас умеет немного: версия, валидация документа расписания и заглушка
-//! цикла рантайма. Настоящие хранилище и HTTP API появятся в `sched-runtime`
-//! и `sched-api` (см. docs/distribution.md, §10).
+//! Сейчас умеет: версия, валидация документа расписания, заглушка цикла
+//! рантайма и главное — `ipc`: построчный JSON-протокол через stdin/stdout,
+//! который использует питоновский модуль `sched`.
+
+mod ipc;
 
 use sched_core::{Rule, RuleError};
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -20,6 +23,7 @@ fn main() -> ExitCode {
         }
         Some("validate") => cmd_validate(args.get(1).map(String::as_str)),
         Some("run") => cmd_run(&args[1..]),
+        Some("ipc") => cmd_ipc(&args[1..]),
         Some("help") | Some("--help") | Some("-h") | None => {
             print_help();
             ExitCode::SUCCESS
@@ -37,11 +41,30 @@ fn print_help() {
         "schedd {VERSION}
 
 Использование:
-  schedd version                 версия сборки
-  schedd validate <файл | ->     проверить документ расписания (JSON, '-' = stdin)
-  schedd run [--tick-seconds N]  заглушка цикла рантайма (демо для docker)
-  schedd help                    эта справка"
+  schedd version                     версия сборки
+  schedd validate <файл | ->         проверить документ расписания (JSON, '-' = stdin)
+  schedd ipc [--state <файл>]        JSON-строки через stdin/stdout (для питоновского модуля sched)
+  schedd run [--tick-seconds N]      заглушка цикла рантайма (демо для docker)
+  schedd help                        эта справка"
     );
+}
+
+fn cmd_ipc(args: &[String]) -> ExitCode {
+    let state = flag_value(args, "--state")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SCHED_STATE").ok())
+        .unwrap_or_else(default_state_path);
+    ipc::run(PathBuf::from(state))
+}
+
+fn default_state_path() -> String {
+    if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
+        && !xdg.is_empty()
+    {
+        return format!("{xdg}/sched/state.json");
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+    format!("{home}/.local/state/sched/state.json")
 }
 
 /// Ошибка протокола в форме §3.4: `{ code, path, message }`.
@@ -112,6 +135,7 @@ fn read_input(source: Option<&str>) -> Result<String, String> {
 /// Рекурсивный обход правила; путь ошибки — как в документе (`children[0]`).
 fn collect_errors(rule: &Rule, path: &str, out: &mut Vec<ErrorItem>) {
     match rule {
+        Rule::Cron(rule) => push_rule_error(rule.validate().err(), path, out),
         Rule::Interval(rule) => push_rule_error(rule.validate().err(), path, out),
         Rule::Dates(rule) => push_rule_error(rule.validate().err(), path, out),
         Rule::Union(rule) => {

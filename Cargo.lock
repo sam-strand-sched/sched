@@ -192,7 +192,9 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "sched-cli"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "sched-core",
+ "sched-store",
  "serde_json",
 ]
 
@@ -203,6 +205,16 @@ dependencies = [
  "chrono",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "sched-store"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "sched-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

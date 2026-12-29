@@ -87,6 +87,6 @@ docker compose --profile db --profile tools up -d    # + Adminer на :8080
   `wasm32`, сборка docker-образа на каждый push/PR.
 - `.github/workflows/release.yml` — на тег `v*`: бинарники `schedd` под
   linux (musl x64/arm64), macOS (x64/arm64), Windows; GitHub Release с
-  `SHA256SUMS.txt`; образ в `ghcr.io/<org>/schedd`.
+  `SHA256SUMS.txt`; образ в `ghcr.io/sam-strand-sched/schedd`.
 
 Релиз: `git tag v0.1.0 && git push origin v0.1.0`.

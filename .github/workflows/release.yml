@@ -106,7 +106,7 @@ jobs:
 
   docker:
     name: docker image (ghcr.io)
-    needs: build
+    # Образ не зависит от бинарников: не ждём медленную macOS-джобу.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5

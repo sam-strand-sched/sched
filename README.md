@@ -1,3 +1,19 @@
+> [!IMPORTANT]
+> **Репозиторий не поддерживается (архив).**
+>
+> Эталоном протокола теперь служит не эта реализация, а спецификация
+> [`sam-strand-sched/sched-spec`](https://github.com/sam-strand-sched/sched-spec)
+> (протокол v1, 87 векторов, 2000 эталонных ответов).
+>
+> Живые реализации — нативные, без Rust и без wasm:
+> [`sched-python`](https://github.com/sam-strand-sched/sched-python) (сервер/библиотека)
+> и [`sched-ui`](https://github.com/sam-strand-sched/sched-ui) (браузер, `src/sched/core.js`).
+>
+> Этот репозиторий остаётся как исторический референс: именно им был
+> сгенерирован `sched-spec/golden/cases.jsonl` (`crates/sched-core/examples/gen_golden.rs`,
+> зерно `0x5EED_2027`), и как рабочий `schedd`/`wasm`-билд, если когда-нибудь
+> понадобится Rust-демон.
+
 # Scheduler — черновик архитектуры и ядра
 
 Начальный Rust workspace для переиспользуемого планировщика.

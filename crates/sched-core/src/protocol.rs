@@ -174,6 +174,28 @@ impl UnionRule {
 }
 
 impl Rule {
+    /// Нижняя граница узла (`from`, включительно).
+    pub fn lower_bound(&self) -> Option<ServerDateTime> {
+        match self {
+            Rule::Cron(rule) => rule.from,
+            Rule::Days(rule) => rule.from,
+            Rule::Interval(rule) => rule.from,
+            Rule::Dates(rule) => rule.from,
+            Rule::Union(rule) => rule.from,
+        }
+    }
+
+    /// Верхняя граница узла (`until`, не включительно).
+    pub fn upper_bound(&self) -> Option<ServerDateTime> {
+        match self {
+            Rule::Cron(rule) => rule.until,
+            Rule::Days(rule) => rule.until,
+            Rule::Interval(rule) => rule.until,
+            Rule::Dates(rule) => rule.until,
+            Rule::Union(rule) => rule.until,
+        }
+    }
+
     /// Валидация всего правила, включая вложенные узлы `union`.
     pub fn validate(&self) -> Result<(), RuleError> {
         match self {

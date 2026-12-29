@@ -38,6 +38,11 @@ pub fn parse_naive(text: &str) -> Option<NaiveDateTime> {
 /// у которых граница не задана явно (`rule_next` без `after`, `prev` без
 /// `before`, `analyze` без `from`/`to`).
 pub fn handle(request: &Value, now: Option<NaiveDateTime>) -> Value {
+    let now = request
+        .get("now")
+        .and_then(Value::as_str)
+        .and_then(parse_naive)
+        .or(now);
     let op = request.get("op").and_then(Value::as_str).unwrap_or("");
     match op {
         "validate" => validate(request),

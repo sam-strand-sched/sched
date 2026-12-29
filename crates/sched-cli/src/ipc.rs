@@ -288,7 +288,13 @@ fn compute_candidate(
             rule.next_after(after).map(|when| (when, false))
         }
         MisfirePolicy::RunOnce | MisfirePolicy::RunAll => {
-            let after = checkpoint.unwrap_or_else(|| now - Duration::seconds(1));
+            // Если контрольной точки ещё нет — догоняем с начала правила
+            // (если оно задано через from), иначе — с текущего момента.
+            let after = checkpoint.unwrap_or_else(|| {
+                rule.lower_bound()
+                    .map(|from| from - Duration::seconds(1))
+                    .unwrap_or_else(|| now - Duration::seconds(1))
+            });
             rule.next_after(after).map(|when| (when, when < now))
         }
     }

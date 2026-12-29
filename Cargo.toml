@@ -6,3 +6,12 @@ members = ["crates/sched-core", "crates/sched-store", "crates/sched-cli", "crate
 edition = "2024"
 license = "MIT"
 version = "0.1.0"
+
+# Профиль для wasm-сборки: главное — размер (его тянет браузер).
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

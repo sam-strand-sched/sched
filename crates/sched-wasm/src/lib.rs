@@ -53,13 +53,7 @@ pub unsafe extern "C" fn sched_call(ptr: *const u8, len: usize) -> *mut u8 {
 
     let response = match std::str::from_utf8(input) {
         Ok(text) => match serde_json::from_str::<Value>(text) {
-            Ok(request) => {
-                let now = request
-                    .get("now")
-                    .and_then(Value::as_str)
-                    .and_then(sched_core::compute::parse_naive);
-                sched_core::compute::handle(&request, now)
-            }
+            Ok(request) => sched_core::compute::handle(&request, None),
             Err(error) => error_response("invalid_syntax", error.to_string()),
         },
         Err(_) => error_response("invalid_syntax", "request is not valid UTF-8"),

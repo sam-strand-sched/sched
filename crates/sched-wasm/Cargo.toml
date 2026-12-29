@@ -1,0 +1,13 @@
+[package]
+name = "sched-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "WASM-сборка ядра sched: те же вычисления для браузера"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sched-core = { path = "../sched-core" }
+serde_json = "1"

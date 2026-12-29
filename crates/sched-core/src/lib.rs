@@ -1,4 +1,5 @@
 pub mod cadence;
+pub mod compute;
 pub mod cron;
 pub mod days;
 pub mod protocol;

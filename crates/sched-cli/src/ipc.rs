@@ -93,12 +93,9 @@ pub fn run(state_path: PathBuf) -> ExitCode {
             "plan" => handle_plan(&shared, id, &request),
             "cancel" => handle_cancel(&shared, id, &request),
             "next_at" => handle_next_at(&shared, id, &request),
-            "validate" => handle_validate(id, &request),
-            "rule_next" => handle_rule_next(id, &request),
-            "between" => handle_between(id, &request),
-            "prev" => handle_prev(id, &request),
-            "count" => handle_count(id, &request),
-            "analyze" => handle_analyze(id, &request),
+            "validate" | "rule_next" | "between" | "prev" | "count" | "analyze" => {
+                respond_compute(id, &request)
+            }
             "next" => {
                 let shared = Arc::clone(&shared);
                 let id = id.clone();
@@ -121,207 +118,14 @@ fn now() -> NaiveDateTime {
     Local::now().naive_local()
 }
 
-fn parse_naive(text: &str) -> Option<NaiveDateTime> {
-    NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S"))
-        .ok()
-        .or_else(|| {
-            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-                .ok()
-                .and_then(|date| date.and_hms_opt(0, 0, 0))
-        })
-}
-
-fn parse_time_arg(request: &Value, name: &str) -> Result<NaiveDateTime, (&'static str, String)> {
-    let value = request
-        .get(name)
-        .and_then(Value::as_str)
-        .ok_or(("invalid_syntax", format!("`{name}` must be a string")))?;
-    parse_naive(value).ok_or((
-        "invalid_syntax",
-        format!("bad `{name}`: `{value}` (waiting for YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)"),
-    ))
-}
-
-fn rule_from_request(request: &Value) -> Result<Rule, (&'static str, String)> {
-    let value = request
-        .get("rule")
-        .cloned()
-        .ok_or(("invalid_syntax", "missing `rule`".to_owned()))?;
-    let rule: Rule = serde_json::from_value(value).map_err(|err| {
-        let message = err.to_string();
-        let code = if message.contains("unknown variant") {
-            "unsupported_kind"
-        } else {
-            "invalid_syntax"
-        };
-        (code, message)
-    })?;
-    rule.validate()
-        .map_err(|err| (rule_error_code(&err), err.to_string()))?;
-    Ok(rule)
-}
-
-fn handle_validate(id: Value, request: &Value) {
-    let Some(value) = request.get("rule").cloned() else {
-        return respond(
-            &id,
-            json!({ "errors": [{ "code": "invalid_syntax", "path": "", "message": "missing `rule`" }] }),
-        );
-    };
-    match serde_json::from_value::<Rule>(value) {
-        Err(err) => {
-            let message = err.to_string();
-            let code = if message.contains("unknown variant") {
-                "unsupported_kind"
-            } else {
-                "invalid_syntax"
-            };
-            respond(
-                &id,
-                json!({ "errors": [{ "code": code, "path": "", "message": message }] }),
-            );
-        }
-        Ok(rule) => match rule.validate() {
-            Ok(()) => respond(&id, json!({ "errors": [] })),
-            Err(err) => respond(
-                &id,
-                json!({
-                    "errors": [{ "code": err.code(), "path": "", "message": err.to_string() }]
-                }),
-            ),
-        },
+/// Вычислительные операции обрабатывает `sched_core::compute` (тот же код,
+/// что и в WASM-сборке); здесь только добавляем `id` к ответу.
+fn respond_compute(id: Value, request: &Value) {
+    let mut response = sched_core::compute::handle(request, Some(now()));
+    if let Some(object) = response.as_object_mut() {
+        object.insert("id".to_owned(), id);
     }
-}
-
-fn handle_rule_next(id: Value, request: &Value) {
-    let rule = match rule_from_request(request) {
-        Ok(rule) => rule,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let after = match request.get("after") {
-        None | Some(Value::Null) => now(),
-        Some(_) => match parse_time_arg(request, "after") {
-            Ok(value) => value,
-            Err((code, message)) => return fail(&id, code, message),
-        },
-    };
-    respond(
-        &id,
-        json!({ "occurrence": rule.next_after(after).map(iso) }),
-    );
-}
-
-fn handle_prev(id: Value, request: &Value) {
-    let rule = match rule_from_request(request) {
-        Ok(rule) => rule,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let before = match request.get("before") {
-        None | Some(Value::Null) => now(),
-        Some(_) => match parse_time_arg(request, "before") {
-            Ok(value) => value,
-            Err((code, message)) => return fail(&id, code, message),
-        },
-    };
-    respond(
-        &id,
-        json!({ "occurrence": rule.prev_before(before).map(iso) }),
-    );
-}
-
-fn handle_between(id: Value, request: &Value) {
-    let rule = match rule_from_request(request) {
-        Ok(rule) => rule,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let from = match parse_time_arg(request, "from") {
-        Ok(value) => value,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let to = match parse_time_arg(request, "to") {
-        Ok(value) => value,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    if from >= to {
-        return fail(&id, "invalid_range", "`from` must be earlier than `to`");
-    }
-    let limit = request
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(100)
-        .min(100_000) as usize;
-    let (items, truncated) = rule.occurrences_between(from, to, limit);
-    let occurrences: Vec<String> = items.into_iter().map(iso).collect();
-    respond(
-        &id,
-        json!({ "occurrences": occurrences, "truncated": truncated }),
-    );
-}
-
-fn handle_count(id: Value, request: &Value) {
-    let rule = match rule_from_request(request) {
-        Ok(rule) => rule,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let from = match parse_time_arg(request, "from") {
-        Ok(value) => value,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let to = match parse_time_arg(request, "to") {
-        Ok(value) => value,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    if from >= to {
-        return fail(&id, "invalid_range", "`from` must be earlier than `to`");
-    }
-    let cap = request
-        .get("cap")
-        .and_then(Value::as_u64)
-        .unwrap_or(1_000_000)
-        .min(1_000_000) as usize;
-    let count = rule.count_between(from, to, cap);
-    respond(&id, json!({ "count": count, "cap": cap }));
-}
-
-fn handle_analyze(id: Value, request: &Value) {
-    let rule = match rule_from_request(request) {
-        Ok(rule) => rule,
-        Err((code, message)) => return fail(&id, code, message),
-    };
-    let from = match request.get("from") {
-        None | Some(Value::Null) => now(),
-        Some(_) => match parse_time_arg(request, "from") {
-            Ok(value) => value,
-            Err((code, message)) => return fail(&id, code, message),
-        },
-    };
-    let to = match request.get("to") {
-        None | Some(Value::Null) => from + Duration::days(366),
-        Some(_) => match parse_time_arg(request, "to") {
-            Ok(value) => value,
-            Err((code, message)) => return fail(&id, code, message),
-        },
-    };
-    if from >= to {
-        return fail(&id, "invalid_range", "`from` must be earlier than `to`");
-    }
-    let limit = request
-        .get("limit")
-        .and_then(Value::as_u64)
-        .unwrap_or(1000)
-        .min(100_000) as usize;
-
-    let (items, truncated) = rule.occurrences_between(from, to, limit);
-    let analysis = match &rule {
-        Rule::Interval(interval) => sched_core::declared_interval(interval),
-        _ => sched_core::analyze_occurrences(&items),
-    };
-    let mut result = serde_json::to_value(&analysis).unwrap_or(Value::Null);
-    if let Some(object) = result.as_object_mut() {
-        object.insert("truncated".to_owned(), Value::Bool(truncated));
-    }
-    respond(&id, result);
+    write_line(&response);
 }
 
 fn iso(value: NaiveDateTime) -> String {

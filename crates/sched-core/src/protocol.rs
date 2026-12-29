@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Rule {
     Cron(CronRule),
+    Days(DaysRule),
     Interval(IntervalRule),
     Dates(DateRule),
     Union(UnionRule),
@@ -39,6 +40,19 @@ impl RuleBounds {
 #[serde(deny_unknown_fields)]
 pub struct CronRule {
     pub expr: String,
+    #[serde(default)]
+    pub from: Option<ServerDateTime>,
+    #[serde(default)]
+    pub until: Option<ServerDateTime>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DaysRule {
+    /// Даты и отрезки `YYYY-MM-DD` / `YYYY-MM-DD..YYYY-MM-DD` (включительно).
+    pub days: Vec<String>,
+    /// Времена суток `HH:MM` или `HH:MM:SS`.
+    pub times: Vec<String>,
     #[serde(default)]
     pub from: Option<ServerDateTime>,
     #[serde(default)]
@@ -92,6 +106,21 @@ pub enum RuleError {
     InvalidCronSyntax(String),
     #[error("cron value out of range: {0}")]
     InvalidCronRange(String),
+    #[error("invalid days rule: {0}")]
+    InvalidDaysSyntax(String),
+    #[error("days range is empty: {0}")]
+    InvalidDaysRange(String),
+}
+
+impl DaysRule {
+    pub fn validate(&self) -> Result<(), RuleError> {
+        crate::days::parse(&self.days, &self.times)?;
+        RuleBounds {
+            from: self.from,
+            until: self.until,
+        }
+        .validate()
+    }
 }
 
 impl CronRule {
@@ -149,6 +178,7 @@ impl Rule {
     pub fn validate(&self) -> Result<(), RuleError> {
         match self {
             Rule::Cron(rule) => rule.validate(),
+            Rule::Days(rule) => rule.validate(),
             Rule::Interval(rule) => rule.validate(),
             Rule::Dates(rule) => rule.validate(),
             Rule::Union(rule) => {
@@ -163,6 +193,9 @@ impl Rule {
         match self {
             Rule::Cron(rule) => bounded(rule.from, rule.until, after, |cursor| {
                 cron_next(rule, cursor)
+            }),
+            Rule::Days(rule) => bounded(rule.from, rule.until, after, |cursor| {
+                days_next(rule, cursor)
             }),
             Rule::Interval(rule) => bounded(rule.from, rule.until, after, |cursor| {
                 interval_next(rule, cursor)
@@ -200,6 +233,43 @@ impl Rule {
         }
         let truncated = self.next_after(cursor).is_some_and(|t| t < to);
         (out, truncated)
+    }
+
+    /// Последнее срабатывание строго до `before`.
+    pub fn prev_before(&self, before: ServerDateTime) -> Option<ServerDateTime> {
+        match self {
+            Rule::Cron(rule) => bounded_prev(rule.from, rule.until, before, |cursor| {
+                crate::cron::parse(&rule.expr).ok()?.prev_before(cursor)
+            }),
+            Rule::Days(rule) => bounded_prev(rule.from, rule.until, before, |cursor| {
+                crate::days::parse(&rule.days, &rule.times)
+                    .ok()?
+                    .prev_before(cursor)
+            }),
+            Rule::Interval(rule) => bounded_prev(rule.from, rule.until, before, |cursor| {
+                interval_prev(rule, cursor)
+            }),
+            Rule::Dates(rule) => bounded_prev(rule.from, rule.until, before, |cursor| {
+                dates_prev(rule, cursor)
+            }),
+            Rule::Union(rule) => bounded_prev(rule.from, rule.until, before, |cursor| {
+                rule.children
+                    .iter()
+                    .filter_map(|child| child.prev_before(cursor))
+                    .max()
+            }),
+        }
+    }
+
+    /// Сколько срабатываний в [from, to). `None`, если больше `cap`.
+    pub fn count_between(
+        &self,
+        from: ServerDateTime,
+        to: ServerDateTime,
+        cap: usize,
+    ) -> Option<usize> {
+        let (items, truncated) = self.occurrences_between(from, to, cap);
+        if truncated { None } else { Some(items.len()) }
     }
 }
 
@@ -258,6 +328,65 @@ fn dates_next(rule: &DateRule, cursor: ServerDateTime) -> Option<ServerDateTime>
         .min()
 }
 
+fn days_next(rule: &DaysRule, cursor: ServerDateTime) -> Option<ServerDateTime> {
+    crate::days::parse(&rule.days, &rule.times)
+        .ok()?
+        .next_after(cursor)
+}
+
+fn dates_prev(rule: &DateRule, cursor: ServerDateTime) -> Option<ServerDateTime> {
+    rule.at
+        .iter()
+        .copied()
+        .filter(|value| *value < cursor)
+        .max()
+}
+
+fn interval_prev(rule: &IntervalRule, before: ServerDateTime) -> Option<ServerDateTime> {
+    let every = i64::try_from(rule.every_seconds).ok()?;
+    if every <= 0 || before <= rule.anchor {
+        return None;
+    }
+    let diff = (before - rule.anchor).num_seconds();
+    let mut k = diff / every;
+    // `before` точно на срабатывании — берём предыдущее
+    if diff % every == 0 {
+        k -= 1;
+    }
+    if k < 0 {
+        return None;
+    }
+    if let Some(count) = rule.count
+        && u64::try_from(k).ok()? >= count
+    {
+        k = i64::try_from(count - 1).ok()?;
+    }
+    rule.anchor
+        .checked_add_signed(Duration::seconds(k.checked_mul(every)?))
+}
+
+/// Применяет границы узла для поиска назад: результат в [from, until).
+fn bounded_prev(
+    from: Option<ServerDateTime>,
+    until: Option<ServerDateTime>,
+    before: ServerDateTime,
+    inner: impl FnOnce(ServerDateTime) -> Option<ServerDateTime>,
+) -> Option<ServerDateTime> {
+    let mut cursor = before;
+    if let Some(until) = until
+        && until < cursor
+    {
+        cursor = until;
+    }
+    let candidate = inner(cursor)?;
+    if let Some(from) = from
+        && candidate < from
+    {
+        return None;
+    }
+    Some(candidate)
+}
+
 impl RuleError {
     /// Код ошибки из протокола (см. §3.4 scheduler-package.md).
     pub fn code(&self) -> &'static str {
@@ -268,6 +397,8 @@ impl RuleError {
             RuleError::EmptyUnion => "invalid_syntax",
             RuleError::InvalidCronSyntax(_) => "invalid_syntax",
             RuleError::InvalidCronRange(_) => "invalid_range",
+            RuleError::InvalidDaysSyntax(_) => "invalid_syntax",
+            RuleError::InvalidDaysRange(_) => "invalid_range",
         }
     }
 }
@@ -363,6 +494,60 @@ mod tests {
         assert_eq!(rule.next_after(dt(1)), Some(dt(3) - Duration::hours(2)));
         // until не включительно: 5 января 07:00 уже отсекается
         assert_eq!(rule.next_after(dt(4) - Duration::hours(2)), None);
+    }
+
+    #[test]
+    fn days_rule_works_through_protocol() {
+        let rule = Rule::Days(DaysRule {
+            days: vec!["2027-01-10..2027-01-12".to_owned()],
+            times: vec!["09:00".to_owned()],
+            from: None,
+            until: None,
+        });
+        rule.validate().unwrap();
+        assert_eq!(rule.next_after(dt(1)), Some(dt(10)));
+        assert_eq!(rule.prev_before(dt(12)), Some(dt(11)));
+        assert_eq!(rule.count_between(dt(10), dt(13), 100), Some(3));
+        // до первого выбранного дня — ничего
+        assert_eq!(rule.prev_before(dt(10)), None);
+    }
+
+    #[test]
+    fn prev_before_respects_bounds_and_count() {
+        let interval = Rule::Interval(IntervalRule {
+            every_seconds: 3600,
+            anchor: dt(1),
+            count: Some(3),
+            from: None,
+            until: None,
+        });
+        assert_eq!(
+            interval.prev_before(dt(1) + Duration::hours(3)),
+            Some(dt(1) + Duration::hours(2))
+        );
+        assert_eq!(interval.prev_before(dt(1)), None);
+
+        let bounded = Rule::Cron(CronRule {
+            expr: "0 7 * * *".to_owned(),
+            from: Some(dt(3) - Duration::hours(2)),
+            until: Some(dt(5) - Duration::hours(2)),
+        });
+        // 5 января 07:00 отсечено (until не включительно)
+        assert_eq!(bounded.prev_before(dt(6)), Some(dt(4) - Duration::hours(2)));
+        // раньше from — ничего
+        assert_eq!(bounded.prev_before(dt(3) - Duration::hours(2)), None);
+    }
+
+    #[test]
+    fn count_between_can_hit_the_cap() {
+        let rule = Rule::Cron(CronRule {
+            expr: "0 7 * * *".to_owned(),
+            from: None,
+            until: None,
+        });
+        assert_eq!(rule.count_between(dt(1), dt(31), 100), Some(30));
+        // cap меньше, чем срабатываний — результат неопределён
+        assert_eq!(rule.count_between(dt(1), dt(31), 5), None);
     }
 
     #[test]

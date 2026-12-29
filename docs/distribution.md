@@ -79,12 +79,16 @@ scheduler/
 Критерий готовности: два минорных релиза подряд без ломающих правок протокола
 и зелёные conformance-векторы на ≥2 реализациях.
 
+> Актуально на 29.12.2026: `sched-python` уже вынесен в отдельный репозиторий
+> и общается с ядром через `schedd ipc` (JSON-строки через stdin/stdout).
+> В реестры (PyPI/npm/crates.io) ничего не публикуем — только git-репозитории.
+
 | Репозиторий | Что поставляет | Куда | Когда заводим |
 |---|---|---|---|
 | `sched` | crates `sched-core` (+ store/runtime/api/cli), бинарник `schedd` | crates.io, Releases, ghcr.io | выносится первым |
 | `sched-spec` | JSON Schema + conformance-векторы | git-теги | когда появилась внешняя обёртка |
 | `sched-wasm` | `@sched/core` | npm | когда фронт стал внешним потребителем |
-| `sched-python` | `sched` | PyPI | по спросу |
+| `sched-python` | модуль `sched` (stdlib) поверх `schedd ipc` | отдельный репозиторий, без PyPI | **уже вынесен** |
 | `sched-ui` | `@sched/ui` | npm | когда UI используется отдельно |
 | `sched-node` | `@sched/node` (napi-rs) | npm | **только** по §3.4 |
 | `.github` | reusable workflows, профиль орг-ии | — | вместе с выносом |

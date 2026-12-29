@@ -35,11 +35,6 @@ jobs:
       - name: test
         run: cargo test --workspace --all-targets
 
-      - name: python minimal scenario
-        run: |
-          cargo build -p sched-cli
-          python3 python/tests/test_minimal.py
-
       # Ядро обязано собираться под WASM: это будущая JS-обёртка (@sched/core).
       - name: build sched-core for wasm32
         run: |

@@ -252,6 +252,100 @@ fn next_in(values: &[u32], value: u32) -> Option<u32> {
     values.iter().copied().find(|candidate| *candidate >= value)
 }
 
+fn prev_in(values: &[u32], value: u32) -> Option<u32> {
+    values
+        .iter()
+        .rev()
+        .copied()
+        .find(|candidate| *candidate <= value)
+}
+
+fn last_day_of_month(year: i32, month: u32) -> Option<NaiveDate> {
+    let (year, month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(year, month, 1)?.pred_opt()
+}
+
+impl CronSpec {
+    /// Последнее срабатывание строго до `before`.
+    pub fn prev_before(&self, before: NaiveDateTime) -> Option<NaiveDateTime> {
+        let mut date = before.date();
+        let mut hour = before.hour();
+        let mut minute = before.minute();
+
+        // Секунды всегда `00`: если `before` попал точно на минуту,
+        // стартуем с предыдущей минуты.
+        if before.second() == 0 && before.nanosecond() == 0 {
+            if minute == 0 {
+                if hour == 0 {
+                    date = date.pred_opt()?;
+                    hour = 23;
+                } else {
+                    hour -= 1;
+                }
+                minute = 59;
+            } else {
+                minute -= 1;
+            }
+        }
+
+        for _ in 0..1_000_000 {
+            if self.months.binary_search(&date.month()).is_err() {
+                let (year, month) = if date.month() == 1 {
+                    (date.year() - 1, 12)
+                } else {
+                    (date.year(), date.month() - 1)
+                };
+                date = last_day_of_month(year, month)?;
+                hour = 23;
+                minute = 59;
+                continue;
+            }
+
+            if !self.matches_day(date) {
+                date = date.pred_opt()?;
+                hour = 23;
+                minute = 59;
+                continue;
+            }
+
+            match prev_in(&self.hours, hour) {
+                None => {
+                    date = date.pred_opt()?;
+                    hour = 23;
+                    minute = 59;
+                    continue;
+                }
+                Some(h) if h != hour => {
+                    hour = h;
+                    minute = 59;
+                }
+                Some(_) => {}
+            }
+
+            match prev_in(&self.minutes, minute) {
+                None => {
+                    if hour == 0 {
+                        date = date.pred_opt()?;
+                        hour = 23;
+                    } else {
+                        hour -= 1;
+                    }
+                    minute = 59;
+                    continue;
+                }
+                Some(m) => minute = m,
+            }
+
+            return date.and_hms_opt(hour, minute, 0);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,6 +480,33 @@ mod tests {
         assert_eq!(
             next("0 9 * JAN-MAR MON", dt(2027, 1, 4, 0, 0)),
             Some(dt(2027, 1, 4, 9, 0))
+        );
+    }
+
+    #[test]
+    fn prev_before_finds_previous_occurrence() {
+        let spec = parse("0 7 * * *").unwrap();
+        assert_eq!(
+            spec.prev_before(dt(2027, 1, 5, 7, 0)),
+            Some(dt(2027, 1, 4, 7, 0))
+        );
+        assert_eq!(
+            spec.prev_before(dt(2027, 1, 5, 6, 59)),
+            Some(dt(2027, 1, 4, 7, 0))
+        );
+        assert_eq!(
+            spec.prev_before(dt(2027, 1, 5, 7, 1)),
+            Some(dt(2027, 1, 5, 7, 0))
+        );
+    }
+
+    #[test]
+    fn prev_before_skips_weekend() {
+        // 2027-01-11 — понедельник; до него — пятница 8 января
+        let spec = parse("0 9 * * mon-fri").unwrap();
+        assert_eq!(
+            spec.prev_before(dt(2027, 1, 11, 9, 0)),
+            Some(dt(2027, 1, 8, 9, 0))
         );
     }
 }

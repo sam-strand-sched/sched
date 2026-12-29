@@ -136,6 +136,7 @@ fn read_input(source: Option<&str>) -> Result<String, String> {
 fn collect_errors(rule: &Rule, path: &str, out: &mut Vec<ErrorItem>) {
     match rule {
         Rule::Cron(rule) => push_rule_error(rule.validate().err(), path, out),
+        Rule::Days(rule) => push_rule_error(rule.validate().err(), path, out),
         Rule::Interval(rule) => push_rule_error(rule.validate().err(), path, out),
         Rule::Dates(rule) => push_rule_error(rule.validate().err(), path, out),
         Rule::Union(rule) => {

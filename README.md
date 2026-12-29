@@ -57,7 +57,6 @@ scheduler/
         cadence.rs
     sched-store/            # состояние на диске (файл JSON)
     sched-cli/              # бинарник schedd: validate / ipc / run
-  python/                   # модуль `sched` для Python (только stdlib)
   protocol/
     schedule.examples.json
   docs/
@@ -67,13 +66,14 @@ scheduler/
 
 Реализованы: типы протокола, серверная временная координата, `cron` (5 полей,
 списки/диапазоны/шаги/имена, `*/N`, OR для дня месяца и дня недели),
-`interval`, `dates`, `union`, `from`/`until`, валидация, `next_after`,
-`occurrences_between`, анализ периодичности, файловое состояние (переживает
-перезапуск) и питоновский модуль `sched`.
+`days` (выбранные дни × времена суток), `interval`, `dates`, `union`,
+`from`/`until`, валидация, `next_after`, `prev_before`, `occurrences_between`,
+`count_between`, анализ периодичности, файловое состояние (переживает
+перезапуск), JSON-протокол `schedd ipc` и аналитические операции в нём.
 
-Пока не реализованы: `rrule`, производственный календарь, `prev`, runtime
-(история запусков, ретраи, lease), HTTP API, WASM и Vue-интерфейс.
-См. `docs/distribution.md` и `docs/python.md`.
+Пока не реализованы: `rrule`, производственный календарь, runtime (история
+запусков, ретраи, lease), HTTP API, WASM и Vue-интерфейс.
+См. `docs/distribution.md`.
 
 ## CLI и Docker
 
@@ -91,30 +91,16 @@ docker compose --profile db --profile tools up -d    # + Adminer на :8080
 
 ## Python
 
-```python
-import asyncio
-import sched
+Питоновский клиент живёт отдельным репозиторием:
+[`sam-strand-sched/sched-python`](https://github.com/sam-strand-sched/sched-python)
+(модуль `sched`: `plan` → `await next`, аналитика `validate`/`between`/`prev`/
+`count`/`analyze`, `days`-правила, только стандартная библиотека).
 
-async def main():
-    if not sched.len():
-        schedule_id = sched.plan('''{
-          "kind": "cron", "expr": "0 7 * * *",
-          "from": "2027-01-05T00:00:00"
-        }''')
-    while True:
-        print(await sched.next(schedule_id))
-
-asyncio.run(main())
-```
+Бинарник для него собирается здесь:
 
 ```bash
-cargo build -p sched-cli                 # собрать schedd
-python3 python/tests/test_minimal.py     # сценарии, включая перезапуск
-PYTHONPATH=python python3 python/examples/minimal.py
+cargo build --release -p sched-cli       # target/release/schedd
 ```
-
-Подробности, семантика перезапуска и `misfire` — в `docs/python.md`.
-Внешних питоновских зависимостей нет; в PyPI ничего не публикуется.
 
 ## CI и релизы
 
